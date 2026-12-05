@@ -26,7 +26,9 @@ repositories {
 }
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:$paperVersion-R0.1-SNAPSHOT")
+    // Paper 26.x uses numbered builds instead of the older R0.1-SNAPSHOT coordinates.
+    val paperApiVersion = if (paperVersion.startsWith("26.")) "$paperVersion.build.+" else "$paperVersion-R0.1-SNAPSHOT"
+    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
 }
 
 java {
