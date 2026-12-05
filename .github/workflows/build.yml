@@ -1,0 +1,97 @@
+name: Build Meteor
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths: [version.json]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version.json
+        id: read
+        shell: bash
+        run: |
+          version=$(jq -er 'if type == "string" then . else error("expected a JSON string") end' version.json)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'version.json must be a JSON string in MAJOR.MINOR.PATCH format' >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { minecraft: '1.21.1', java: '21' }
+          - { minecraft: '1.21.4', java: '21' }
+          - { minecraft: '1.21.5', java: '21' }
+          - { minecraft: '1.21.8', java: '21' }
+          - { minecraft: '1.21.10', java: '21' }
+          - { minecraft: '1.21.11', java: '21' }
+          - { minecraft: '26.1.2', java: '25' }
+          - { minecraft: '26.2', java: '25' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Build for Minecraft ${{ matrix.minecraft }}
+        shell: bash
+        run: |
+          gradle --no-daemon clean build -PpaperVersion=${{ matrix.minecraft }} -PjavaVersion=${{ matrix.java }} > build.log 2>&1 && exit 0
+          tail -n 80 build.log
+          # Surface the Gradle failure in GitHub's check annotations too.
+          details=$(tail -n 60 build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Gradle build failed::$details"
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meteor-${{ needs.version.outputs.version }}-mc${{ matrix.minecraft }}
+          path: build/libs/Meteor-${{ needs.version.outputs.version }}-mc${{ matrix.minecraft }}.jar
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Meteor-${{ needs.version.outputs.version }}-mc*
+          path: release
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag or release $tag already exists; refusing to overwrite it." >&2
+            exit 1
+          fi
+          gh release create "$tag" release/*.jar --target "$TARGET" --title "$tag" --generate-notes

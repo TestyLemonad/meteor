@@ -1,12 +1,10 @@
 settings:
-  default-radius: 5
   max-radius: 25
   start-height: 40.0
   speed: 1.5
   consume-item: false
   # Режимы считывания. Допустимые значения: "HAND" (в руке) или "FEET" (под ногами)
   shulker-source: "HAND"
-  magma-source: "HAND"
 
 effects:
   trail-particle: "FLAME"

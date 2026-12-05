@@ -4,7 +4,9 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
+import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -20,6 +22,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 
+import java.util.Locale;
 import java.util.Random;
 
 public class MeteorPlugin extends JavaPlugin {
@@ -75,13 +78,22 @@ public class MeteorPlugin extends JavaPlugin {
     }
 
     private Sound parseSound(String input, Sound def) {
-        if (input == null || input.isEmpty()) return def;
-        String formatted = input.replace("minecraft:", "").replace(".", "_").toUpperCase().trim();
-        try {
-            return Sound.valueOf(formatted);
-        } catch (IllegalArgumentException e) {
-            return def;
+        if (input == null || input.isBlank()) return def;
+        String key = input.trim().toLowerCase(Locale.ROOT).replace("minecraft:", "");
+        // Sound is no longer an enum in newer Paper versions; registry lookup works on both APIs.
+        // Preserve underscores in namespaced keys (e.g. entity.ender_dragon.growl).
+        if (key.contains(".")) {
+            try {
+                Sound sound = Registry.SOUNDS.get(NamespacedKey.minecraft(key));
+                return sound != null ? sound : def;
+            } catch (IllegalArgumentException e) {
+                return def;
+            }
         }
+        for (Sound sound : Registry.SOUNDS) {
+            if (sound.getKey().getKey().replace('.', '_').equals(key)) return sound;
+        }
+        return def;
     }
 
     @Override
