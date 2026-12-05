@@ -54,7 +54,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
       - name: Build for Minecraft ${{ matrix.minecraft }}
-        run: gradle --no-daemon clean build -PpaperVersion=${{ matrix.minecraft }} -PjavaVersion=${{ matrix.java }}
+        shell: bash
+        run: |
+          gradle --no-daemon clean build -PpaperVersion=${{ matrix.minecraft }} -PjavaVersion=${{ matrix.java }} > build.log 2>&1 && exit 0
+          tail -n 80 build.log
+          # Surface the Gradle failure in GitHub's check annotations too.
+          details=$(tail -n 60 build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Gradle build failed::$details"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: Meteor-${{ needs.version.outputs.version }}-mc${{ matrix.minecraft }}
