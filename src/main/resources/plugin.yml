@@ -1,0 +1,12 @@
+name: meteor
+version: "1.0"
+main: testylemonad.meteor.MeteorPlugin
+api-version: "1.21"
+author: TestyLemonad
+description: Плагин на карающие метеориты с кастомными радиусами через блоки магмы и шалкеры
+
+commands:
+  meteor:
+    description: Вызвать падение кастомного метеорита на координаты
+    permission: meteor.use
+    usage: /meteor <x> <z> или /meteor <x> <y> <z>
