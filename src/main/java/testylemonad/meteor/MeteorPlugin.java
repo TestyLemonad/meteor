@@ -225,12 +225,17 @@ public class MeteorPlugin extends JavaPlugin {
                 BlockStateMeta bsm = (BlockStateMeta) visualShulkerItem.getItemMeta();
                 bsm.setBlockState(shulkerUnder);
                 visualShulkerItem.setItemMeta(bsm);
-            } else if (shulkerSource.equals("HAND") && handItem.getItemMeta() instanceof BlockStateMeta) {
+            } else if (shulkerSource.equals("HAND")) {
+                // A plain/empty shulker may not expose BlockStateMeta on every server build.
+                // Always keep a copy of the item; its state is optional, not a gift requirement.
                 ItemMeta handMeta = handItem.getItemMeta();
-                if (handMeta != null && handMeta.hasDisplayName()) {
+                if (handMeta instanceof BlockStateMeta blockStateMeta && blockStateMeta.hasBlockState()
+                        && blockStateMeta.getBlockState() instanceof ShulkerBox handBox) {
+                    customShulkerName = handBox.customName();
+                }
+                if (customShulkerName == null && handMeta != null && handMeta.hasDisplayName()) {
                     customShulkerName = handMeta.displayName();
                 }
-                
                 visualShulkerItem = handItem.clone();
                 visualShulkerItem.setAmount(1);
             }
@@ -305,6 +310,33 @@ public class MeteorPlugin extends JavaPlugin {
         return points;
     }
 
+    private boolean isVegetation(Material material) {
+        String name = material.name();
+        return !material.isSolid() || name.endsWith("_LEAVES") || name.contains("SAPLING")
+                || name.contains("PROPAGULE") || name.contains("FLOWER") || name.contains("GRASS")
+                || name.contains("FERN") || name.contains("VINE") || name.contains("MUSHROOM")
+                || name.contains("BUSH") || name.contains("ROOTS") || name.contains("SEAGRASS")
+                || name.contains("KELP") || name.equals("LILY_PAD");
+    }
+
+    private void spawnShockwaveSparks(Location center, int radius) {
+        World world = center.getWorld();
+        if (world == null) return;
+
+        int sparks = Math.min(180, Math.max(24, radius * 10));
+        double ringRadius = Math.max(1.0, radius * 0.72);
+        for (int i = 0; i < sparks; i++) {
+            double angle = (Math.PI * 2.0 * i) / sparks;
+            Location spark = center.clone().add(Math.cos(angle) * ringRadius,
+                    radius * 0.12 + random.nextDouble() * radius * 0.2,
+                    Math.sin(angle) * ringRadius);
+            world.spawnParticle(Particle.FLAME, spark, 2, 0.08, 0.08, 0.08, 0.14);
+            if (i % 3 == 0) {
+                world.spawnParticle(Particle.LAVA, spark, 1, 0.04, 0.04, 0.04, 0.06);
+            }
+        }
+    }
+
     private void scatterFragments(Location center, int radius, java.util.List<BlockData> fragments) {
         World world = center.getWorld();
         if (world == null || fragments.isEmpty()) return;
@@ -332,19 +364,30 @@ public class MeteorPlugin extends JavaPlugin {
         World world = center.getWorld();
         if (world == null) return;
 
-        world.playSound(center, explosionSound, 6.0f, 0.6f);
-        world.playSound(center, Sound.ENTITY_DRAGON_FIREBALL_EXPLODE, 5.0f, 0.5f);
-        world.spawnParticle(explosionParticle, center, 8, Math.max(1, radius * 0.25),
-                Math.max(1, radius * 0.25), Math.max(1, radius * 0.25), 0.1);
-        world.spawnParticle(Particle.CLOUD, center, Math.min(120, radius * 8),
-                radius * 0.35, radius * 0.2, radius * 0.35, 0.08);
-
         // Excavate a bowl-shaped crater based on the local terrain height. If the requested
-        // impact point is underground, the bowl reaches that depth and forms a vertical bore
-        // from the surface instead of detonating harmlessly below it.
+        // impact point is underground, the bowl reaches that depth and forms a vertical bore.
         int centerX = center.getBlockX();
         int centerZ = center.getBlockZ();
         int surfaceAtImpact = world.getHighestBlockYAt(centerX, centerZ);
+        Location effectCenter = center.clone();
+        if (center.getY() <= surfaceAtImpact + 1.0) {
+            effectCenter.setY(surfaceAtImpact + 1.0);
+        }
+
+        // Surface-level flash and shockwave remain visible even for a buried impact.
+        world.playSound(effectCenter, explosionSound, 8.0f, 0.55f);
+        world.playSound(effectCenter, Sound.ENTITY_DRAGON_FIREBALL_EXPLODE, 7.0f, 0.45f);
+        world.playSound(effectCenter, Sound.ENTITY_LIGHTNING_BOLT_THUNDER, 5.0f, 0.7f);
+        world.spawnParticle(Particle.EXPLOSION_EMITTER, effectCenter, 1, 0, 0, 0, 0);
+        world.spawnParticle(explosionParticle, effectCenter, 12, Math.max(1, radius * 0.3),
+                Math.max(1, radius * 0.25), Math.max(1, radius * 0.3), 0.16);
+        world.spawnParticle(Particle.CLOUD, effectCenter, Math.min(180, radius * 12),
+                radius * 0.5, radius * 0.22, radius * 0.5, 0.12);
+        world.spawnParticle(Particle.FLAME, effectCenter, Math.min(240, radius * 16),
+                radius * 0.3, radius * 0.18, radius * 0.3, 0.12);
+        world.spawnParticle(Particle.LAVA, effectCenter, Math.min(100, radius * 6),
+                radius * 0.28, radius * 0.12, radius * 0.28, 0.08);
+        spawnShockwaveSparks(effectCenter, radius);
         int floorAtCenter = Math.min(center.getBlockY(), surfaceAtImpact - Math.max(1, (int) Math.ceil(radius * 0.65)));
         int fragmentLimit = Math.min(180, Math.max(24, radius * 8));
         java.util.List<BlockData> fragments = new java.util.ArrayList<>();
@@ -362,15 +405,21 @@ public class MeteorPlugin extends JavaPlugin {
                 double profile = Math.pow(ratio, 1.65);
                 int floorY = (int) Math.floor(floorAtCenter + (surfaceY - floorAtCenter) * profile);
 
-                for (int y = floorY; y <= surfaceY; y++) {
+                int firstBlockY = Math.max(floorY, world.getMinHeight());
+                int cleanupTopY = Math.min(world.getMaxHeight() - 1, surfaceY + 8);
+                for (int y = firstBlockY; y <= cleanupTopY; y++) {
                     Block block = world.getBlockAt(blockX, y, blockZ);
                     Material type = block.getType();
                     if (type.isAir() || type == Material.BEDROCK) continue;
 
-                    // Keep the original block data so the crater throws recognizable pieces of
-                    // the terrain and buildings, rather than spawning generic stone balls.
-                    // Fluids are excavated too, but are not useful as falling-block debris.
-                    if (!block.isLiquid() && !(block.getState() instanceof TileState)) {
+                    // Clear the crater volume; above the terrain height, remove only plants and
+                    // other non-solid growth so grass, vines and flowers cannot float unsupported.
+                    if (y > surfaceY && !isVegetation(type)) continue;
+
+                    // Keep the original solid block data so recognizable terrain/building pieces
+                    // are thrown as debris. Plants and fluids are cleared but not used as debris.
+                    if (y <= surfaceY && !block.isLiquid() && !isVegetation(type)
+                            && !(block.getState() instanceof TileState)) {
                         BlockData data = block.getBlockData().clone();
                         removedBlocks++;
                         if (fragments.size() < fragmentLimit) {
@@ -386,14 +435,17 @@ public class MeteorPlugin extends JavaPlugin {
                 // Scatter glowing magma across the exposed crater floor, with fire on top of
                 // selected patches. Always make the impact point visibly hot, even at radius 1.
                 if (floorY >= world.getMinHeight() && floorY < world.getMaxHeight()
-                        && distance <= radius * 0.9) {
+                        && distance <= radius) {
                     Block floor = world.getBlockAt(blockX, floorY, blockZ);
                     boolean impactCore = x == 0 && z == 0;
-                    if (floor.getType().isAir() && (impactCore || random.nextDouble() < 0.2)) {
+                    boolean guaranteedHotRim = isGift && x == 1 && z == 0;
+                    if (floor.getType().isAir()
+                            && (impactCore || guaranteedHotRim || random.nextDouble() < 0.2)) {
                         floor.setType(Material.MAGMA_BLOCK, false);
                         if (floorY + 1 < world.getMaxHeight()) {
                             Block fire = world.getBlockAt(blockX, floorY + 1, blockZ);
-                            if (fire.getType().isAir() && (impactCore || random.nextDouble() < 0.45)) {
+                            if (fire.getType().isAir()
+                                    && (impactCore || guaranteedHotRim || random.nextDouble() < 0.45)) {
                                 fire.setType(Material.FIRE, false);
                             }
                         }
@@ -405,37 +457,44 @@ public class MeteorPlugin extends JavaPlugin {
         scatterFragments(center, radius, fragments);
 
         if (isGift && visualShulkerItem != null) {
-            Location spawnLoc = center.clone().add(0.5, 0.5, 0.5);
-            
-            FallingBlock fallingShulker = world.spawnFallingBlock(spawnLoc, visualShulkerItem.getType().createBlockData());
-            fallingShulker.setDropItem(false);
-            fallingShulker.setHurtEntities(false);
-            
-            if (visualShulkerItem.hasItemMeta() && visualShulkerItem.getItemMeta() instanceof BlockStateMeta) {
-                BlockStateMeta bsm = (BlockStateMeta) visualShulkerItem.getItemMeta();
-                if (bsm.hasBlockState() && bsm.getBlockState() instanceof ShulkerBox) {
-                    ShulkerBox originalBox = (ShulkerBox) bsm.getBlockState();
-                    fallingShulker.setBlockState(originalBox);
-                }
-            }
-
-            Bukkit.getScheduler().runTaskLater(this, () -> {
-                Block finalBlock = center.getBlock();
-                if (finalBlock.getState() instanceof ShulkerBox) {
-                    ShulkerBox sb = (ShulkerBox) finalBlock.getState();
-                    if (customShulkerName != null) {
-                        sb.customName(customShulkerName);
-                    }
-                    sb.update(true, true);
-                }
-            }, 5L);
-            
-            for (int i = 0; i < 4; i++) {
-                Block adjacent = center.getBlock().getRelative(random.nextInt(3) - 1, 1, random.nextInt(3) - 1);
-                if (adjacent.getType() == Material.AIR) {
-                    adjacent.setType(Material.FIRE);
-                }
-            }
+            placeGift(world, center, floorAtCenter, visualShulkerItem, customShulkerName);
         }
+    }
+
+    private void placeGift(World world, Location center, int craterFloorY, ItemStack shulkerItem,
+                           Component fallbackName) {
+        int x = center.getBlockX();
+        int z = center.getBlockZ();
+        int giftY = Math.min(world.getMaxHeight() - 1, craterFloorY + 1);
+        if (giftY <= world.getMinHeight()) return;
+
+        Block support = world.getBlockAt(x, giftY - 1, z);
+        if (!support.getType().isSolid()) {
+            support.setType(Material.MAGMA_BLOCK, false);
+        }
+
+        Block giftBlock = world.getBlockAt(x, giftY, z);
+        giftBlock.setType(Material.AIR, false);
+        giftBlock.setType(shulkerItem.getType(), false);
+        if (!(giftBlock.getState() instanceof ShulkerBox placedBox)) return;
+
+        ShulkerBox sourceBox = null;
+        ItemMeta itemMeta = shulkerItem.getItemMeta();
+        if (itemMeta instanceof BlockStateMeta stateMeta && stateMeta.hasBlockState()
+                && stateMeta.getBlockState() instanceof ShulkerBox storedBox) {
+            sourceBox = storedBox;
+        }
+        if (sourceBox != null) {
+            ItemStack[] contents = sourceBox.getInventory().getContents();
+            for (int i = 0; i < contents.length; i++) {
+                if (contents[i] != null) contents[i] = contents[i].clone();
+            }
+            placedBox.getInventory().setContents(contents);
+        }
+
+        Component boxName = sourceBox == null ? null : sourceBox.customName();
+        if (boxName == null) boxName = fallbackName;
+        if (boxName != null) placedBox.customName(boxName);
+        placedBox.update(true, false);
     }
 }
