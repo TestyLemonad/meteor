@@ -382,6 +382,23 @@ public class MeteorPlugin extends JavaPlugin {
                     }
                     block.setType(Material.AIR, false);
                 }
+
+                // Scatter glowing magma across the exposed crater floor, with fire on top of
+                // selected patches. Always make the impact point visibly hot, even at radius 1.
+                if (floorY >= world.getMinHeight() && floorY < world.getMaxHeight()
+                        && distance <= radius * 0.9) {
+                    Block floor = world.getBlockAt(blockX, floorY, blockZ);
+                    boolean impactCore = x == 0 && z == 0;
+                    if (floor.getType().isAir() && (impactCore || random.nextDouble() < 0.2)) {
+                        floor.setType(Material.MAGMA_BLOCK, false);
+                        if (floorY + 1 < world.getMaxHeight()) {
+                            Block fire = world.getBlockAt(blockX, floorY + 1, blockZ);
+                            if (fire.getType().isAir() && (impactCore || random.nextDouble() < 0.45)) {
+                                fire.setType(Material.FIRE, false);
+                            }
+                        }
+                    }
+                }
             }
         }
 
