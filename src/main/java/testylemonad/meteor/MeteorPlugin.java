@@ -11,6 +11,8 @@ import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.ShulkerBox;
+import org.bukkit.block.TileState;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.FallingBlock;
@@ -53,9 +55,11 @@ public class MeteorPlugin extends JavaPlugin {
 
     private void loadPluginConfig() {
         reloadConfig();
-        maxRadius = getConfig().getInt("settings.max-radius", 25);
+        maxRadius = Math.max(1, getConfig().getInt("settings.max-radius", 25));
         startHeight = getConfig().getDouble("settings.start-height", 40.0);
+        if (!Double.isFinite(startHeight) || startHeight <= 0) startHeight = 40.0;
         speed = getConfig().getDouble("settings.speed", 1.5);
+        if (!Double.isFinite(speed) || speed <= 0) speed = 1.5;
         consumeItem = getConfig().getBoolean("settings.consume-item", false);
         
         shulkerSource = getConfig().getString("settings.shulker-source", "HAND").toUpperCase().trim();
@@ -143,6 +147,11 @@ public class MeteorPlugin extends JavaPlugin {
             return true;
         }
 
+        if (args.length != 2 && args.length != 3 && args.length != 4) {
+            player.sendMessage("§cОшибка! Используйте: /meteor <радиус> <ник|x z|x y z>");
+            return true;
+        }
+
         Location targetLocation = null;
         World world = player.getWorld();
 
@@ -179,6 +188,13 @@ public class MeteorPlugin extends JavaPlugin {
 
         if (targetLocation == null) {
             player.sendMessage("§cОшибка генерации точки падения.");
+            return true;
+        }
+        if (!Double.isFinite(targetLocation.getX()) || !Double.isFinite(targetLocation.getY())
+                || !Double.isFinite(targetLocation.getZ())
+                || targetLocation.getY() < world.getMinHeight()
+                || targetLocation.getY() >= world.getMaxHeight()) {
+            player.sendMessage("§cОшибка! Координаты должны быть конечными и находиться внутри высоты мира.");
             return true;
         }
 
@@ -236,16 +252,16 @@ public class MeteorPlugin extends JavaPlugin {
         World world = target.getWorld();
         if (world == null) return;
 
-        Location startLocation = target.clone().add(15, startHeight, 15);
-        Vector direction = target.toVector().subtract(startLocation.toVector());
-        double totalDistance = direction.length();
-        direction.normalize().multiply(speed);
-
+        // Drop straight down so an underground target is reached by boring through the soil,
+        // rather than being intercepted by the first block on the surface.
+        Location startLocation = target.clone().add(0, startHeight, 0);
+        Vector direction = new Vector(0, -Math.max(0.1, speed), 0);
+        double meteorRadius = radius;
+        Vector[] shellPoints = createMeteorShell(radius);
         world.playSound(startLocation, ambientSound, 3.0f, 0.7f);
 
         new BukkitRunnable() {
             final Location currentLoc = startLocation.clone();
-            double distanceTraveled = 0;
             boolean exploded = false;
 
             @Override
@@ -255,30 +271,61 @@ public class MeteorPlugin extends JavaPlugin {
                     return;
                 }
 
-                for (int i = 0; i < 6; i++) {
-                    Vector subStep = direction.clone().multiply((double) i / 6.0);
-                    Location pLoc = currentLoc.clone().add(subStep);
-                    world.spawnParticle(trailParticle, pLoc, 6, 0.15, 0.15, 0.15, 0.05);
-                    world.spawnParticle(Particle.SMOKE, pLoc, 4, 0.2, 0.2, 0.2, 0.02);
+                // Render a real spherical shell, not a point-sized particle trail. Its extent
+                // is the same radius used for the crater and scales with the command argument.
+                for (Vector point : shellPoints) {
+                    Location particleLoc = currentLoc.clone().add(point);
+                    world.spawnParticle(trailParticle, particleLoc, 1, 0.025, 0.025, 0.025, 0.01);
                 }
+                world.spawnParticle(Particle.SMOKE, currentLoc, Math.max(4, radius * 2),
+                        meteorRadius * 0.45, meteorRadius * 0.45, meteorRadius * 0.45, 0.015);
 
                 currentLoc.add(direction);
-                distanceTraveled += speed;
-
-                boolean hitTargetY = (direction.getY() < 0 && currentLoc.getY() <= target.getY()) || (direction.getY() >= 0 && currentLoc.getY() >= target.getY());
-                boolean hitSolidBlock = currentLoc.getBlock().getType().isSolid();
-
-                if (distanceTraveled >= totalDistance || hitTargetY || hitSolidBlock) {
+                if (currentLoc.getY() <= target.getY()) {
                     exploded = true;
-                    
-                    Bukkit.getScheduler().runTask(MeteorPlugin.this, () -> {
-                        executeExplosion(target, radius, isGift, visualShulkerItem, customShulkerName);
-                    });
-                    
+                    executeExplosion(target, radius, isGift, visualShulkerItem, customShulkerName);
                     cancel();
                 }
             }
         }.runTaskTimer(this, 0L, 1L);
+    }
+
+    private Vector[] createMeteorShell(int radius) {
+        int count = Math.min(240, Math.max(20, radius * radius * 5));
+        Vector[] points = new Vector[count];
+        // Evenly distribute flame points over a sphere using the Fibonacci-sphere method.
+        double goldenAngle = Math.PI * (3.0 - Math.sqrt(5.0));
+        for (int i = 0; i < count; i++) {
+            double y = 1.0 - (2.0 * (i + 0.5) / count);
+            double ring = Math.sqrt(1.0 - y * y);
+            double angle = goldenAngle * i;
+            points[i] = new Vector(Math.cos(angle) * ring * radius, y * radius,
+                    Math.sin(angle) * ring * radius);
+        }
+        return points;
+    }
+
+    private void scatterFragments(Location center, int radius, java.util.List<BlockData> fragments) {
+        World world = center.getWorld();
+        if (world == null || fragments.isEmpty()) return;
+
+        int count = Math.min(fragments.size(), Math.min(72, Math.max(12, radius * 3)));
+        for (int i = 0; i < count; i++) {
+            BlockData data = fragments.get(random.nextInt(fragments.size()));
+            double angle = random.nextDouble() * Math.PI * 2.0;
+            double distance = radius * (0.2 + random.nextDouble() * 0.65);
+            int x = center.getBlockX() + (int) Math.round(Math.cos(angle) * distance);
+            int z = center.getBlockZ() + (int) Math.round(Math.sin(angle) * distance);
+            int surfaceY = world.getHighestBlockYAt(x, z);
+            Location debrisLocation = new Location(world, x + 0.5, surfaceY + 1.0, z + 0.5);
+
+            FallingBlock debris = world.spawnFallingBlock(debrisLocation, data);
+            debris.setDropItem(false);
+            debris.setHurtEntities(false);
+            Vector velocity = new Vector(Math.cos(angle), 0.55 + random.nextDouble() * 0.95,
+                    Math.sin(angle)).multiply(0.45 + random.nextDouble() * 0.9);
+            debris.setVelocity(velocity);
+        }
     }
 
     private void executeExplosion(Location center, int radius, boolean isGift, ItemStack visualShulkerItem, Component customShulkerName) {
@@ -287,34 +334,58 @@ public class MeteorPlugin extends JavaPlugin {
 
         world.playSound(center, explosionSound, 6.0f, 0.6f);
         world.playSound(center, Sound.ENTITY_DRAGON_FIREBALL_EXPLODE, 5.0f, 0.5f);
-        
-        world.spawnParticle(explosionParticle, center, 5, 1.0, 1.0, 1.0, 0.1);
+        world.spawnParticle(explosionParticle, center, 8, Math.max(1, radius * 0.25),
+                Math.max(1, radius * 0.25), Math.max(1, radius * 0.25), 0.1);
+        world.spawnParticle(Particle.CLOUD, center, Math.min(120, radius * 8),
+                radius * 0.35, radius * 0.2, radius * 0.35, 0.08);
 
-        int rSquared = radius * radius;
+        // Excavate a bowl-shaped crater based on the local terrain height. If the requested
+        // impact point is underground, the bowl reaches that depth and forms a vertical bore
+        // from the surface instead of detonating harmlessly below it.
+        int centerX = center.getBlockX();
+        int centerZ = center.getBlockZ();
+        int surfaceAtImpact = world.getHighestBlockYAt(centerX, centerZ);
+        int floorAtCenter = Math.min(center.getBlockY(), surfaceAtImpact - Math.max(1, (int) Math.ceil(radius * 0.65)));
+        int fragmentLimit = Math.min(180, Math.max(24, radius * 8));
+        java.util.List<BlockData> fragments = new java.util.ArrayList<>();
+        int removedBlocks = 0;
 
         for (int x = -radius; x <= radius; x++) {
-            for (int y = -radius; y <= radius; y++) {
-                for (int z = -radius; z <= radius; z++) {
-                    if ((x * x) + (y * y) + (z * z) <= rSquared) {
-                        Location blockLoc = center.clone().add(x, y, z);
-                        Block block = world.getBlockAt(blockLoc);
-                        
-                        if (block.getType() == Material.BEDROCK) continue;
+            for (int z = -radius; z <= radius; z++) {
+                double distance = Math.sqrt(x * x + z * z);
+                if (distance > radius) continue;
 
-                        double distanceRatio = (double) ((x * x) + (y * y) + (z * z)) / rSquared;
-                        if (distanceRatio < 0.5) {
-                            block.setType(Material.AIR, false);
-                        } else if (distanceRatio < 0.85) {
-                            block.setType(Material.MAGMA_BLOCK, false);
+                int blockX = centerX + x;
+                int blockZ = centerZ + z;
+                int surfaceY = world.getHighestBlockYAt(blockX, blockZ);
+                double ratio = distance / radius;
+                double profile = Math.pow(ratio, 1.65);
+                int floorY = (int) Math.floor(floorAtCenter + (surfaceY - floorAtCenter) * profile);
+
+                for (int y = floorY; y <= surfaceY; y++) {
+                    Block block = world.getBlockAt(blockX, y, blockZ);
+                    Material type = block.getType();
+                    if (type.isAir() || type == Material.BEDROCK) continue;
+
+                    // Keep the original block data so the crater throws recognizable pieces of
+                    // the terrain and buildings, rather than spawning generic stone balls.
+                    // Fluids are excavated too, but are not useful as falling-block debris.
+                    if (!block.isLiquid() && !(block.getState() instanceof TileState)) {
+                        BlockData data = block.getBlockData().clone();
+                        removedBlocks++;
+                        if (fragments.size() < fragmentLimit) {
+                            fragments.add(data);
                         } else {
-                            if (random.nextDouble() < 0.3) {
-                                block.setType(Material.NETHERRACK, false);
-                            }
+                            int replacement = random.nextInt(removedBlocks);
+                            if (replacement < fragmentLimit) fragments.set(replacement, data);
                         }
                     }
+                    block.setType(Material.AIR, false);
                 }
             }
         }
+
+        scatterFragments(center, radius, fragments);
 
         if (isGift && visualShulkerItem != null) {
             Location spawnLoc = center.clone().add(0.5, 0.5, 0.5);
