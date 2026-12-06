@@ -24,6 +24,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
@@ -39,6 +42,8 @@ public class MeteorPlugin extends JavaPlugin {
     private Particle explosionParticle;
     private Sound explosionSound;
     private Sound ambientSound;
+    private int magmaCoveragePercent;
+    private int fireCoveragePercent;
 
     private final Random random = new Random();
 
@@ -69,6 +74,12 @@ public class MeteorPlugin extends JavaPlugin {
         
         explosionSound = parseSound(getConfig().getString("effects.explosion-sound", "ENTITY_GENERIC_EXPLODE"), Sound.ENTITY_GENERIC_EXPLODE);
         ambientSound = parseSound(getConfig().getString("effects.ambient-sound", "ENTITY_GHAST_SHOOT"), Sound.ENTITY_GHAST_SHOOT);
+        magmaCoveragePercent = clampPercent(getConfig().getInt("effects.crater-magma-coverage-percent", 45));
+        fireCoveragePercent = clampPercent(getConfig().getInt("effects.crater-fire-coverage-percent", 45));
+    }
+
+    private int clampPercent(int percent) {
+        return Math.max(0, Math.min(100, percent));
     }
 
     private Particle parseParticle(String input, Particle def) {
@@ -214,17 +225,15 @@ public class MeteorPlugin extends JavaPlugin {
         }
 
         ItemStack visualShulkerItem = null;
+        ItemStack[] shulkerContents = new ItemStack[0];
         Component customShulkerName = null;
         
         if (isGift) {
             if (shulkerSource.equals("FEET") && blockUnderFeet.getState() instanceof ShulkerBox) {
                 ShulkerBox shulkerUnder = (ShulkerBox) blockUnderFeet.getState();
                 customShulkerName = shulkerUnder.customName();
-                
+                shulkerContents = copyShulkerContents(shulkerUnder);
                 visualShulkerItem = new ItemStack(blockUnderFeet.getType());
-                BlockStateMeta bsm = (BlockStateMeta) visualShulkerItem.getItemMeta();
-                bsm.setBlockState(shulkerUnder);
-                visualShulkerItem.setItemMeta(bsm);
             } else if (shulkerSource.equals("HAND")) {
                 // A plain/empty shulker may not expose BlockStateMeta on every server build.
                 // Always keep a copy of the item; its state is optional, not a gift requirement.
@@ -232,6 +241,7 @@ public class MeteorPlugin extends JavaPlugin {
                 if (handMeta instanceof BlockStateMeta blockStateMeta && blockStateMeta.hasBlockState()
                         && blockStateMeta.getBlockState() instanceof ShulkerBox handBox) {
                     customShulkerName = handBox.customName();
+                    shulkerContents = copyShulkerContents(handBox);
                 }
                 if (customShulkerName == null && handMeta != null && handMeta.hasDisplayName()) {
                     customShulkerName = handMeta.displayName();
@@ -249,11 +259,12 @@ public class MeteorPlugin extends JavaPlugin {
         player.sendMessage("§6[Meteor] §aДревние силы приняли подношение! Метеорит радиусом §e" + radius + 
                 " §aзапущен на координаты: §e" + targetLocation.getBlockX() + ", " + targetLocation.getBlockY() + ", " + targetLocation.getBlockZ());
 
-        spawnMeteor(targetLocation, radius, isGift, visualShulkerItem, customShulkerName);
+        spawnMeteor(targetLocation, radius, isGift, visualShulkerItem, shulkerContents, customShulkerName);
         return true;
     }
 
-    private void spawnMeteor(Location target, int radius, boolean isGift, ItemStack visualShulkerItem, Component customShulkerName) {
+    private void spawnMeteor(Location target, int radius, boolean isGift, ItemStack visualShulkerItem,
+                             ItemStack[] shulkerContents, Component customShulkerName) {
         World world = target.getWorld();
         if (world == null) return;
 
@@ -288,7 +299,7 @@ public class MeteorPlugin extends JavaPlugin {
                 currentLoc.add(direction);
                 if (currentLoc.getY() <= target.getY()) {
                     exploded = true;
-                    executeExplosion(target, radius, isGift, visualShulkerItem, customShulkerName);
+                    executeExplosion(target, radius, isGift, visualShulkerItem, shulkerContents, customShulkerName);
                     cancel();
                 }
             }
@@ -360,7 +371,8 @@ public class MeteorPlugin extends JavaPlugin {
         }
     }
 
-    private void executeExplosion(Location center, int radius, boolean isGift, ItemStack visualShulkerItem, Component customShulkerName) {
+    private void executeExplosion(Location center, int radius, boolean isGift, ItemStack visualShulkerItem,
+                                  ItemStack[] shulkerContents, Component customShulkerName) {
         World world = center.getWorld();
         if (world == null) return;
 
@@ -390,7 +402,8 @@ public class MeteorPlugin extends JavaPlugin {
         spawnShockwaveSparks(effectCenter, radius);
         int floorAtCenter = Math.min(center.getBlockY(), surfaceAtImpact - Math.max(1, (int) Math.ceil(radius * 0.65)));
         int fragmentLimit = Math.min(180, Math.max(24, radius * 8));
-        java.util.List<BlockData> fragments = new java.util.ArrayList<>();
+        List<BlockData> fragments = new ArrayList<>();
+        List<Block> openCraterFloor = new ArrayList<>();
         int removedBlocks = 0;
 
         for (int x = -radius; x <= radius; x++) {
@@ -432,37 +445,67 @@ public class MeteorPlugin extends JavaPlugin {
                     block.setType(Material.AIR, false);
                 }
 
-                // Scatter glowing magma across the exposed crater floor, with fire on top of
-                // selected patches. Always make the impact point visibly hot, even at radius 1.
-                if (floorY >= world.getMinHeight() && floorY < world.getMaxHeight()
-                        && distance <= radius) {
+                if (floorY >= world.getMinHeight() && floorY < world.getMaxHeight()) {
                     Block floor = world.getBlockAt(blockX, floorY, blockZ);
-                    boolean impactCore = x == 0 && z == 0;
-                    boolean guaranteedHotRim = isGift && x == 1 && z == 0;
-                    if (floor.getType().isAir()
-                            && (impactCore || guaranteedHotRim || random.nextDouble() < 0.2)) {
-                        floor.setType(Material.MAGMA_BLOCK, false);
-                        if (floorY + 1 < world.getMaxHeight()) {
-                            Block fire = world.getBlockAt(blockX, floorY + 1, blockZ);
-                            if (fire.getType().isAir()
-                                    && (impactCore || guaranteedHotRim || random.nextDouble() < 0.45)) {
-                                fire.setType(Material.FIRE, false);
-                            }
-                        }
-                    }
+                    if (floor.getType().isAir()) openCraterFloor.add(floor);
                 }
+            }
+        }
+
+        // Pick an exact randomized share of floor blocks, so configured coverage stays
+        // predictable even for small craters. Fire coverage is a share of the magma patches.
+        Collections.shuffle(openCraterFloor, random);
+        int magmaCount = (int) Math.round(openCraterFloor.size() * magmaCoveragePercent / 100.0);
+        int fireCount = (int) Math.round(magmaCount * fireCoveragePercent / 100.0);
+        for (int i = 0; i < magmaCount; i++) {
+            Block magma = openCraterFloor.get(i);
+            magma.setType(Material.MAGMA_BLOCK, false);
+            if (i < fireCount && magma.getY() + 1 < world.getMaxHeight()) {
+                Block fire = world.getBlockAt(magma.getX(), magma.getY() + 1, magma.getZ());
+                if (fire.getType().isAir()) fire.setType(Material.FIRE, false);
             }
         }
 
         scatterFragments(center, radius, fragments);
 
         if (isGift && visualShulkerItem != null) {
-            placeGift(world, center, floorAtCenter, visualShulkerItem, customShulkerName);
+            placeGift(world, center, floorAtCenter, visualShulkerItem, shulkerContents, customShulkerName);
         }
     }
 
+    private ItemStack[] copyShulkerContents(ShulkerBox sourceBox) {
+        ItemStack[] source = sourceBox.getSnapshotInventory().getContents();
+        boolean snapshotHasItems = false;
+        for (ItemStack item : source) {
+            if (item != null && item.getType() != Material.AIR) {
+                snapshotHasItems = true;
+                break;
+            }
+        }
+        // Some server implementations expose the item-state inventory via getInventory()
+        // while its snapshot view is empty; use it as a defensive fallback when nonempty.
+        if (!snapshotHasItems) {
+            ItemStack[] liveContents = sourceBox.getInventory().getContents();
+            for (ItemStack item : liveContents) {
+                if (item != null && item.getType() != Material.AIR) {
+                    source = liveContents;
+                    break;
+                }
+            }
+        }
+        return copyItems(source);
+    }
+
+    private ItemStack[] copyItems(ItemStack[] source) {
+        ItemStack[] copy = new ItemStack[source.length];
+        for (int i = 0; i < source.length; i++) {
+            if (source[i] != null) copy[i] = source[i].clone();
+        }
+        return copy;
+    }
+
     private void placeGift(World world, Location center, int craterFloorY, ItemStack shulkerItem,
-                           Component fallbackName) {
+                           ItemStack[] contents, Component fallbackName) {
         int x = center.getBlockX();
         int z = center.getBlockZ();
         int giftY = Math.min(world.getMaxHeight() - 1, craterFloorY + 1);
@@ -470,7 +513,7 @@ public class MeteorPlugin extends JavaPlugin {
 
         Block support = world.getBlockAt(x, giftY - 1, z);
         if (!support.getType().isSolid()) {
-            support.setType(Material.MAGMA_BLOCK, false);
+            support.setType(Material.BASALT, false);
         }
 
         Block giftBlock = world.getBlockAt(x, giftY, z);
@@ -478,23 +521,10 @@ public class MeteorPlugin extends JavaPlugin {
         giftBlock.setType(shulkerItem.getType(), false);
         if (!(giftBlock.getState() instanceof ShulkerBox placedBox)) return;
 
-        ShulkerBox sourceBox = null;
-        ItemMeta itemMeta = shulkerItem.getItemMeta();
-        if (itemMeta instanceof BlockStateMeta stateMeta && stateMeta.hasBlockState()
-                && stateMeta.getBlockState() instanceof ShulkerBox storedBox) {
-            sourceBox = storedBox;
-        }
-        if (sourceBox != null) {
-            ItemStack[] contents = sourceBox.getInventory().getContents();
-            for (int i = 0; i < contents.length; i++) {
-                if (contents[i] != null) contents[i] = contents[i].clone();
-            }
-            placedBox.getInventory().setContents(contents);
-        }
-
-        Component boxName = sourceBox == null ? null : sourceBox.customName();
-        if (boxName == null) boxName = fallbackName;
-        if (boxName != null) placedBox.customName(boxName);
+        // Mutate the block state's snapshot inventory before update. Using getInventory() here
+        // can target the live inventory and then be overwritten by the state's empty snapshot.
+        placedBox.getSnapshotInventory().setContents(copyItems(contents));
+        if (fallbackName != null) placedBox.customName(fallbackName);
         placedBox.update(true, false);
     }
 }
